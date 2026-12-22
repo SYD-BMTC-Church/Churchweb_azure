@@ -13,9 +13,26 @@ export interface Ministry {
   }[];
   Contact?: string;
 }
+const ALLOWED_ORGS = new Set([
+  "Choir",
+  "Edavaka Mission",
+  "Senior Citizens",
+  "Sevika Sanghom",
+  "Sunday School",
+  "Young Family Fellowship",
+  "Yuvajana Sakhyam",
+  "Area Prayer",
+]);
+
 export async function GET(request: NextRequest) {
   try {
     const org = request.nextUrl.searchParams.get("org") || "";
+    if (!ALLOWED_ORGS.has(org)) {
+      return NextResponse.json(
+        { success: false, message: "Unknown ministry." },
+        { status: 404 },
+      );
+    }
     const result = await getAllFromSheet(`${org}!A1:F2`);
     const ministries: Ministry = result.map((item) => ({
       ...(item as any),

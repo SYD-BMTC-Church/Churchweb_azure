@@ -39,7 +39,7 @@ async function getGlSheetAuth() {
         client_email: process.env.CLIENT_EMAIL,
         universe_domain: "googleapis.com",
       },
-      scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+      scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
     });
   } catch (error) {
     console.error("Error getting Google Sheets authentication:", error);
