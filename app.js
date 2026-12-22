@@ -64,6 +64,29 @@ app.prepare().then(() => {
   createServer(async (req, res) => {
     try {
       const parsedUrl = parse(req.url, true)
+
+      // Harden the shared image optimizer cache: the optimizer forwards caller
+      // headers to its internal fetch of the source image, so conditional,
+      // Range and HEAD requests could cause bad content to be cached.
+      if (parsedUrl.pathname === '/_next/image') {
+        if (req.method !== 'GET') {
+          res.statusCode = 405
+          res.setHeader('Allow', 'GET')
+          res.end()
+          return
+        }
+        for (const header of [
+          'if-match',
+          'if-none-match',
+          'if-modified-since',
+          'if-unmodified-since',
+          'range',
+          'if-range',
+        ]) {
+          delete req.headers[header]
+        }
+      }
+
       await handle(req, res, parsedUrl)
     } catch (err) {
       console.error('Error occurred handling', req.url, err)
