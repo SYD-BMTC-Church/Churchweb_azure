@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { CALENDAR_IDS } from "@/lib/calendarIds";
+import { createRateLimiter, getClientIp, isAllowedOrigin } from "@/lib/requestGuard";
 
 const AZURE_OPENAI_ENDPOINT = process.env.AZURE_OPENAI_ENDPOINT || "";
 const AZURE_OPENAI_API_KEY = process.env.AZURE_OPENAI_API_KEY || "";
@@ -23,17 +25,6 @@ async function getCached(key: string, fetcher: () => Promise<string>): Promise<s
   contextCache.set(key, { data, timestamp: now });
   return data;
 }
-
-const CALENDAR_IDS = [
-  "c_56a6e0c46fa5f864d1689c4c64d903df60090f3748e6c8f8fe373fb5fb5ba73c",
-  "c_006dcca0d08d706b39da31d4f09a25289f56c71d50be6fbd027631cd21fba6e5",
-  "c_09e72818dd2eee3e5af4a59b53842a559ef129e64601d195e254c733021c979",
-  "c_12c0c33444baf1460937e3ffe666d0db8e4270b7afc3e2dc38d8351a489997b4",
-  "c_5f03a325a4b60f2572185205aa8a0cb5e9feff5db62aa03d67470f08061fc95d",
-  "c_8afaaf875b76d8dd4fcbb69fd2e68759f41679e43e7d75a27b84d4f6758348f6",
-  "c_ad213ef183b68d1376a7d5f73fae7f2bafd88240bc5e8c29af91fff6731df93f",
-  "c_afa76cbdf84dbd4a161f0bc911d79ce6e2454b3066edc22997431367b543b823",
-];
 
 async function fetchFormerVicarsDetails(baseUrl: string): Promise<string> {
   try {
@@ -285,9 +276,57 @@ IMPORTANT RULES:
 - When asked about a single service, give just that one service's date and time.`;
 }
 
+// Request limits
+const MAX_MESSAGES = 10;
+const MAX_MESSAGE_CHARS = 500;
+const RATE_LIMIT_MAX = 10; // requests per window, per client IP
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const checkRateLimit = createRateLimiter(RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS);
+
+// Keep only plain-text user/assistant turns. System, developer and
+// structured (e.g. image_url) content from the client is never relayed.
+function sanitizeMessages(input: unknown): { role: "user" | "assistant"; content: string }[] | null {
+  if (!Array.isArray(input)) return null;
+  const cleaned: { role: "user" | "assistant"; content: string }[] = [];
+  for (const m of input.slice(-MAX_MESSAGES)) {
+    if (!m || typeof m !== "object") return null;
+    const { role, content } = m as { role?: unknown; content?: unknown };
+    if ((role !== "user" && role !== "assistant") || typeof content !== "string") return null;
+    cleaned.push({ role, content: content.slice(0, MAX_MESSAGE_CHARS) });
+  }
+  if (cleaned.length === 0 || cleaned[cleaned.length - 1].role !== "user") return null;
+  return cleaned;
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const { messages } = await request.json();
+    if (!isAllowedOrigin(request)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const contentType = request.headers.get("content-type") || "";
+    if (!contentType.toLowerCase().startsWith("application/json")) {
+      return NextResponse.json({ error: "Unsupported content type" }, { status: 415 });
+    }
+
+    const retryAfter = checkRateLimit(getClientIp(request));
+    if (retryAfter > 0) {
+      return NextResponse.json(
+        { error: "Too many requests. Please try again shortly." },
+        { status: 429, headers: { "Retry-After": String(retryAfter) } }
+      );
+    }
+
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+    const messages = sanitizeMessages(body?.messages);
+    if (!messages) {
+      return NextResponse.json({ error: "Invalid messages" }, { status: 400 });
+    }
 
     if (!AZURE_OPENAI_ENDPOINT || !AZURE_OPENAI_API_KEY) {
       return NextResponse.json(
@@ -324,7 +363,7 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         messages: [
           { role: "system", content: systemPrompt },
-          ...messages.slice(-10),
+          ...messages,
         ],
         max_tokens: 800,
         temperature: 0.3,

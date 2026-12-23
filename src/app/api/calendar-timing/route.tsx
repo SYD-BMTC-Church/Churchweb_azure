@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { google } from "googleapis";
+import { isAllowedCalendar } from "@/lib/calendarIds";
+import { createRateLimiter, getClientIp, isAllowedOrigin } from "@/lib/requestGuard";
 
 function getDayName(dayCode: string) {
   const days: Record<string, string> = {
@@ -131,8 +133,26 @@ function formatGoogleUntil(until: string | null) {
   return new Date(`${year}-${month}-${day}T00:00:00Z`).toISOString();
 }
 
+// The home page loads 8 calendars at once, so allow a generous burst.
+const checkRateLimit = createRateLimiter(60, 60 * 1000);
+
 export async function GET(request: NextRequest) {
   try {
+    if (!isAllowedOrigin(request)) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden." },
+        { status: 403 },
+      );
+    }
+
+    const retryAfter = checkRateLimit(getClientIp(request));
+    if (retryAfter > 0) {
+      return NextResponse.json(
+        { success: false, message: "Too many requests. Please try again shortly." },
+        { status: 429, headers: { "Retry-After": String(retryAfter) } },
+      );
+    }
+
     const rawCalendarId = request.nextUrl.searchParams.get("calendar_id");
 
     if (!rawCalendarId) {
@@ -148,6 +168,13 @@ export async function GET(request: NextRequest) {
     const calendarId = rawCalendarId.includes("@")
       ? rawCalendarId
       : `${rawCalendarId}@group.calendar.google.com`;
+
+    if (!isAllowedCalendar(calendarId)) {
+      return NextResponse.json(
+        { success: false, message: "Unknown calendar." },
+        { status: 404 },
+      );
+    }
 
     const clientEmail = process.env.CLIENT_EMAIL;
     const privateKey = process.env.PRIVATE_KEY?.replace(/\\n/g, "\n");
@@ -225,11 +252,8 @@ export async function GET(request: NextRequest) {
       {
         success: false,
         message: "Failed to fetch calendar.",
-        errorMessage: error.message,
-        errorCode: error.code,
-        googleResponse: error.response?.data,
       },
-      { status: error.code || 500 },
+      { status: 500 },
     );
   }
 }
